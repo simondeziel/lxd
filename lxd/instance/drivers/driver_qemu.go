@@ -965,7 +965,7 @@ func (d *qemu) restoreStateHandle(ctx context.Context, monitor *qmp.Monitor, f *
 }
 
 // restoreState restores VM state from state file or from migration source if d.migrationReceiveStateful set.
-func (d *qemu) restoreState(monitor *qmp.Monitor) error {
+func (d *qemu) restoreState(ctx context.Context, monitor *qmp.Monitor) error {
 	if d.migrationReceiveStateful != nil {
 		stateConn := d.migrationReceiveStateful[api.SecretNameState]
 		if stateConn == nil {
@@ -995,7 +995,10 @@ func (d *qemu) restoreState(monitor *qmp.Monitor) error {
 			go func() {
 				d.logger.Debug("Migration storage NBD export starting")
 
-				go func() { _, _ = io.Copy(filesystemConn, nbdConn) }()
+				go func() {
+					_, _ = io.Copy(filesystemConn, nbdConn)
+					_ = nbdConn.Close()
+				}()
 
 				_, _ = io.Copy(nbdConn, filesystemConn)
 				_ = nbdConn.Close()
@@ -1013,17 +1016,26 @@ func (d *qemu) restoreState(monitor *qmp.Monitor) error {
 			return err
 		}
 
+		stateCtx, stateCancel := context.WithCancel(ctx)
+		defer stateCancel()
+
 		go func() {
-			_, err := io.Copy(pipeWrite, stateConn)
+			n, err := io.Copy(pipeWrite, stateConn)
 			if err != nil {
 				d.logger.Warn("Failed reading from state connection", logger.Ctx{"err": err})
+				stateCancel()
+			} else if n == 0 {
+				// If the source closed the state channel without sending any data,
+				// QEMU's fd_start_incoming_migration only watches G_IO_IN and spins
+				// on POLLHUP forever unless MigrateIncoming is cancelled.
+				stateCancel()
 			}
 
 			_ = pipeRead.Close()
 			_ = pipeWrite.Close()
 		}()
 
-		err = d.restoreStateHandle(context.Background(), monitor, pipeRead)
+		err = d.restoreStateHandle(stateCtx, monitor, pipeRead)
 		if err != nil {
 			return fmt.Errorf("Failed restoring checkpoint from source: %w", err)
 		}
@@ -1133,7 +1145,7 @@ func (d *qemu) saveState(monitor *qmp.Monitor) error {
 		return fmt.Errorf("Failed initializing state save to %q: %w", stateFile.Name(), err)
 	}
 
-	err = monitor.MigrateWait("completed")
+	err = monitor.MigrateWait(context.Background(), "completed")
 	if err != nil {
 		return fmt.Errorf("Failed saving state to %q: %w", stateFile.Name(), err)
 	}
@@ -2064,7 +2076,7 @@ func (d *qemu) start(ctx context.Context, stateful bool, op *operationlock.Insta
 
 	// Restore the state.
 	if stateful {
-		err = d.restoreState(monitor)
+		err = d.restoreState(ctx, monitor)
 		if err != nil {
 			op.Done(err)
 			return err
@@ -7830,7 +7842,7 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 			}
 
 			// Try and merge snapshot back to the source disk on failure so we don't lose writes.
-			err = monitor.BlockCommit(rootSnapshotDiskName)
+			err = monitor.BlockCommit(context.Background(), rootSnapshotDiskName)
 			if err != nil {
 				d.logger.Error("Failed merging migration storage snapshot", logger.Ctx{"err": err})
 			}
@@ -7908,6 +7920,49 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 
 	// Non-shared storage snapshot transfer.
 	if !sharedStorage {
+		// NBD servers speak first, so wait for the target's greeting rather than blocking
+		// inside blockdev-add (which has a 30s QMP timeout while holding the monitor lock).
+		greeting := make([]byte, 4096)
+		greetingLen := 0
+		chGreeting := make(chan error, 1)
+
+		go func() {
+			barriers := 0
+
+			for {
+				n, err := filesystemConn.Read(greeting)
+				if err != nil {
+					// Tolerate a stray barrier from the preceding transfer phase.
+					if errors.Is(err, io.EOF) && n == 0 && barriers < 3 {
+						barriers++
+						continue
+					}
+
+					chGreeting <- err
+					return
+				}
+
+				if n > 0 {
+					greetingLen = n
+					chGreeting <- nil
+					return
+				}
+			}
+		}()
+
+		d.logger.Debug("Waiting for migration NBD server greeting")
+
+		var errGreeting error
+		select {
+		case errGreeting = <-chGreeting:
+		case <-ctx.Done():
+			errGreeting = ctx.Err()
+		}
+
+		if errGreeting != nil {
+			return fmt.Errorf("Failed waiting for migration NBD server: %w", errGreeting)
+		}
+
 		// A socket pair, unlike a listener, can't be connected to by anything else.
 		nbdFDs, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 		if err != nil {
@@ -7915,26 +7970,38 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 		}
 
 		qemuNBDFile := os.NewFile(uintptr(nbdFDs[0]), "nbd-qemu")
-		defer func() { _ = qemuNBDFile.Close() }()
 
 		lxdNBDFile := os.NewFile(uintptr(nbdFDs[1]), "nbd-lxd")
 		nbdConn, err := net.FileConn(lxdNBDFile)
 		_ = lxdNBDFile.Close()
 		if err != nil {
+			_ = qemuNBDFile.Close()
 			return fmt.Errorf("Failed getting NBD connection: %w", err)
 		}
 
 		err = monitor.SendFile(nbdTargetDiskName, qemuNBDFile)
+		_ = qemuNBDFile.Close()
 		if err != nil {
 			_ = nbdConn.Close()
 			return fmt.Errorf("Failed sending NBD socket: %w", err)
+		}
+
+		// Replay the NBD server greeting received during the readiness wait.
+		_, err = nbdConn.Write(greeting[:greetingLen])
+		if err != nil {
+			_ = monitor.CloseFile(nbdTargetDiskName)
+			_ = nbdConn.Close()
+			return fmt.Errorf("Failed forwarding NBD server greeting: %w", err)
 		}
 
 		go func() {
 			defer func() { _ = nbdConn.Close() }()
 
 			d.logger.Debug("NBD connection on source started")
-			go func() { _, _ = io.Copy(filesystemConn, nbdConn) }()
+			go func() {
+				_, _ = io.Copy(filesystemConn, nbdConn)
+				_ = nbdConn.Close()
+			}()
 
 			_, _ = io.Copy(nbdConn, filesystemConn)
 			d.logger.Debug("NBD connection on source finished")
@@ -7974,7 +8041,7 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 		// contents of the (top) migration snapshot to the target disk to bring them into sync.
 		// Once this has completed the guest OS will be paused.
 		d.logger.Debug("Migration storage snapshot transfer started")
-		err = monitor.BlockDevMirror(rootSnapshotDiskName, nbdTargetDiskName)
+		err = monitor.BlockDevMirror(ctx, rootSnapshotDiskName, nbdTargetDiskName)
 		if err != nil {
 			return fmt.Errorf("Failed transferring migration storage snapshot: %w", err)
 		}
@@ -8005,6 +8072,7 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 	go func() { _, _ = io.Copy(stateConn, pipeRead) }()
 
 	err = d.saveStateHandle(monitor, pipeWrite)
+	_ = pipeWrite.Close()
 	if err != nil {
 		return fmt.Errorf("Failed starting state transfer to target: %w", err)
 	}
@@ -8012,7 +8080,7 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 	// Non-shared storage snapshot transfer finalization.
 	if !sharedStorage {
 		// Wait until state transfer has reached pre-switchover state (the guest OS will remain paused).
-		err = monitor.MigrateWait("pre-switchover")
+		err = monitor.MigrateWait(ctx, "pre-switchover")
 		if err != nil {
 			return fmt.Errorf("Failed waiting for state transfer to reach pre-switchover stage: %w", err)
 		}
@@ -8024,6 +8092,11 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 		err = monitor.BlockJobCancel(rootSnapshotDiskName)
 		if err != nil {
 			return fmt.Errorf("Failed cancelling block job: %w", err)
+		}
+
+		err = monitor.BlockJobWaitGone(ctx, rootSnapshotDiskName)
+		if err != nil {
+			return fmt.Errorf("Failed waiting for block job cancellation: %w", err)
 		}
 
 		d.logger.Debug("Migration storage snapshot transfer commit finished")
@@ -8038,7 +8111,7 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 	}
 
 	// Wait until the migration state transfer has completed (the guest OS will remain paused).
-	err = monitor.MigrateWait("completed")
+	err = monitor.MigrateWait(ctx, "completed")
 	if err != nil {
 		return fmt.Errorf("Failed waiting for state transfer to reach completed stage: %w", err)
 	}
@@ -8071,7 +8144,7 @@ func (d *qemu) migrateSendLive(ctx context.Context, pool storagePools.Pool, clus
 
 		// Merge snapshot back to the source disk so we don't lose the writes.
 		d.logger.Debug("Merge migration storage snapshot on source started")
-		err = monitor.BlockCommit(rootSnapshotDiskName)
+		err = monitor.BlockCommit(context.Background(), rootSnapshotDiskName)
 		if err != nil {
 			return fmt.Errorf("Failed merging migration storage snapshot: %w", err)
 		}

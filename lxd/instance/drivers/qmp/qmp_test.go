@@ -334,6 +334,148 @@ func TestTransactionActions(t *testing.T) {
 	}
 }
 
+func TestMigrateWaitCancellationAndCancelledStatus(t *testing.T) {
+	t.Run("context canceled while active", func(t *testing.T) {
+		eg := &errgroup.Group{}
+		qp := &qemuMachineProtocol{}
+		mockMonitorServer(t, eg, qp, func(nc net.Conn) error {
+			enc := json.NewEncoder(nc)
+			dec := json.NewDecoder(nc)
+
+			var cmd qmpCommand
+			err := dec.Decode(&cmd)
+			if err != nil {
+				return err
+			}
+
+			return enc.Encode(qmpResponse{ID: cmd.ID, Return: map[string]any{"status": "active"}})
+		})
+
+		err := qp.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mon := &Monitor{qmp: qp, chDisconnect: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err = mon.MigrateWait(ctx, "pre-switchover")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unexpected error: want %v, got %v", context.DeadlineExceeded, err)
+		}
+
+		_ = qp.disconnect()
+		_ = eg.Wait()
+	})
+
+	t.Run("cancelled migration status returns error", func(t *testing.T) {
+		eg := &errgroup.Group{}
+		qp := &qemuMachineProtocol{}
+		mockMonitorServer(t, eg, qp, func(nc net.Conn) error {
+			enc := json.NewEncoder(nc)
+			dec := json.NewDecoder(nc)
+
+			var cmd qmpCommand
+			err := dec.Decode(&cmd)
+			if err != nil {
+				return err
+			}
+
+			return enc.Encode(qmpResponse{ID: cmd.ID, Return: map[string]any{"status": "cancelled"}})
+		})
+
+		err := qp.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mon := &Monitor{qmp: qp, chDisconnect: make(chan struct{})}
+		err = mon.MigrateWait(context.Background(), "completed")
+		if err == nil || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatalf("expected cancelled error, got %v", err)
+		}
+
+		_ = qp.disconnect()
+		_ = eg.Wait()
+	})
+}
+
+func TestBlockJobWaitContextCancellation(t *testing.T) {
+	t.Run("blockJobWaitReady cancels on ctx", func(t *testing.T) {
+		eg := &errgroup.Group{}
+		qp := &qemuMachineProtocol{}
+		mockMonitorServer(t, eg, qp, func(nc net.Conn) error {
+			enc := json.NewEncoder(nc)
+			dec := json.NewDecoder(nc)
+
+			var cmd qmpCommand
+			err := dec.Decode(&cmd)
+			if err != nil {
+				return err
+			}
+
+			return enc.Encode(qmpResponse{ID: cmd.ID, Return: []map[string]any{{"device": "lxd_root_snapshot", "ready": false}}})
+		})
+
+		err := qp.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mon := &Monitor{qmp: qp, chDisconnect: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err = mon.blockJobWaitReady(ctx, "lxd_root_snapshot")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unexpected error: want %v, got %v", context.DeadlineExceeded, err)
+		}
+
+		_ = qp.disconnect()
+		_ = eg.Wait()
+	})
+
+	t.Run("BlockJobWaitGone cancels on ctx", func(t *testing.T) {
+		eg := &errgroup.Group{}
+		qp := &qemuMachineProtocol{}
+		mockMonitorServer(t, eg, qp, func(nc net.Conn) error {
+			enc := json.NewEncoder(nc)
+			dec := json.NewDecoder(nc)
+
+			for {
+				var cmd qmpCommand
+				err := dec.Decode(&cmd)
+				if err != nil {
+					return nil
+				}
+
+				err = enc.Encode(qmpResponse{ID: cmd.ID, Return: []map[string]any{{"device": "lxd_root_snapshot"}}})
+				if err != nil {
+					return nil
+				}
+			}
+		})
+
+		err := qp.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mon := &Monitor{qmp: qp, chDisconnect: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err = mon.BlockJobWaitGone(ctx, "lxd_root_snapshot")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unexpected error: want %v, got %v", context.DeadlineExceeded, err)
+		}
+
+		_ = qp.disconnect()
+		_ = eg.Wait()
+	})
+}
+
 func mockMonitorServer(t *testing.T, eg *errgroup.Group, qmp *qemuMachineProtocol, hands ...func(net.Conn) error) {
 	t.Helper()
 	unixsock := filepath.Join(t.TempDir(), "mockmonitor.sock")

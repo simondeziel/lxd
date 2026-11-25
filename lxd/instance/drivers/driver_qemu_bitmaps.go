@@ -1049,11 +1049,11 @@ func (d *qemu) commitOverlay(monitor *qmp.Monitor, disk bitmapDisk) error {
 			time.Sleep(time.Second)
 		}
 
-		err = monitor.BlockCommit(overlayNode)
+		err = monitor.BlockCommit(context.Background(), overlayNode)
 		if err == nil {
 			// BlockCommit returns once the job is completed, before the job concludes and moves
 			// the disk device back to the disk node.
-			err = monitor.BlockJobWaitGone(overlayNode)
+			err = monitor.BlockJobWaitGone(context.Background(), overlayNode)
 		}
 
 		if err == nil {

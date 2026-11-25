@@ -323,9 +323,9 @@ func (m *Monitor) Migrate(uri string) error {
 }
 
 // MigrateWait waits until migration job reaches the specified status.
-// Returns nil if the migraton job reaches the specified status or an error if the migration job is in the failed
-// status.
-func (m *Monitor) MigrateWait(state string) error {
+// Returns nil if the migration job reaches the specified status or an error if the migration job fails,
+// is cancelled, or ctx is cancelled.
+func (m *Monitor) MigrateWait(ctx context.Context, state string) error {
 	// Wait until it completes or fails.
 	for {
 		// Prepare the response.
@@ -346,11 +346,19 @@ func (m *Monitor) MigrateWait(state string) error {
 			return errors.New("Migrate call failed")
 		}
 
+		if resp.Return.Status == "cancelled" || resp.Return.Status == "cancelling" {
+			return errors.New("Migrate call cancelled")
+		}
+
 		if resp.Return.Status == state {
 			return nil
 		}
 
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1 * time.Second):
+		}
 	}
 }
 
@@ -399,6 +407,10 @@ func (m *Monitor) MigrateIncoming(ctx context.Context, uri string) error {
 			return errors.New("Migrate incoming call failed")
 		}
 
+		if resp.Return.Status == "cancelled" || resp.Return.Status == "cancelling" {
+			return errors.New("Migrate incoming call cancelled")
+		}
+
 		if resp.Return.Status == "completed" {
 			return nil
 		}
@@ -406,12 +418,11 @@ func (m *Monitor) MigrateIncoming(ctx context.Context, uri string) error {
 		// Check context is cancelled last after checking job status.
 		// This way if the context is cancelled when the migration stream is ended this gives a chance to
 		// check for job success/failure before checking if the context has been cancelled.
-		err = ctx.Err()
-		if err != nil {
-			return err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1 * time.Second):
 		}
-
-		time.Sleep(1 * time.Second)
 	}
 }
 
@@ -1037,7 +1048,7 @@ func (m *Monitor) BlockNodeSize(nodeName string) (int64, error) {
 
 // blockJobWaitReady waits until the specified jobID is ready, errored or missing.
 // Returns nil if the job is ready, otherwise an error.
-func (m *Monitor) blockJobWaitReady(jobID string) error {
+func (m *Monitor) blockJobWaitReady(ctx context.Context, jobID string) error {
 	for {
 		var resp struct {
 			Return []struct {
@@ -1073,13 +1084,17 @@ func (m *Monitor) blockJobWaitReady(jobID string) error {
 			return errors.New("Specified block job not found")
 		}
 
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1 * time.Second):
+		}
 	}
 }
 
 // BlockJobWaitGone waits until the specified jobID is no longer listed, which happens once a job
 // that is dismissed automatically has concluded.
-func (m *Monitor) BlockJobWaitGone(jobID string) error {
+func (m *Monitor) BlockJobWaitGone(ctx context.Context, jobID string) error {
 	for {
 		var resp struct {
 			Return []struct {
@@ -1104,12 +1119,16 @@ func (m *Monitor) BlockJobWaitGone(jobID string) error {
 			return nil
 		}
 
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
 // BlockCommit merges a snapshot device back into its parent device.
-func (m *Monitor) BlockCommit(deviceNodeName string) error {
+func (m *Monitor) BlockCommit(ctx context.Context, deviceNodeName string) error {
 	var args struct {
 		Device string `json:"device"`
 		JobID  string `json:"job-id"`
@@ -1123,7 +1142,7 @@ func (m *Monitor) BlockCommit(deviceNodeName string) error {
 		return err
 	}
 
-	err = m.blockJobWaitReady(args.JobID)
+	err = m.blockJobWaitReady(ctx, args.JobID)
 	if err != nil {
 		return err
 	}
@@ -1137,7 +1156,7 @@ func (m *Monitor) BlockCommit(deviceNodeName string) error {
 }
 
 // BlockDevMirror mirrors the top device to the target device.
-func (m *Monitor) BlockDevMirror(deviceNodeName string, targetNodeName string) error {
+func (m *Monitor) BlockDevMirror(ctx context.Context, deviceNodeName string, targetNodeName string) error {
 	var args struct {
 		Device   string `json:"device"`
 		Target   string `json:"target"`
@@ -1163,7 +1182,7 @@ func (m *Monitor) BlockDevMirror(deviceNodeName string, targetNodeName string) e
 		return err
 	}
 
-	err = m.blockJobWaitReady(args.JobID)
+	err = m.blockJobWaitReady(ctx, args.JobID)
 	if err != nil {
 		return err
 	}
