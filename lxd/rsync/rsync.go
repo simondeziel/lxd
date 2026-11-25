@@ -333,19 +333,22 @@ func Send(name string, path string, conn io.ReadWriteCloser, wrapper ioprogress.
 
 	// Setup progress tracker.
 	netcatConn := *ncConn
+	defer func() { _ = netcatConn.Close() }()
+
 	readNetcatPipe := io.ReadCloser(netcatConn)
 	if wrapper != nil {
 		readNetcatPipe = wrapper(readNetcatPipe)
 	}
 
 	// Forward from netcat to target.
+	// Send the barrier before signalling chCopyNetcat so Send cannot return
+	// before the barrier is written, and do not close netcatConn here so
+	// the reverse copy can finish draining the target's barrier.
 	chCopyNetcat := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(conn, readNetcatPipe)
-		chCopyNetcat <- err
-		_ = readNetcatPipe.Close()
-		_ = netcatConn.Close()
 		_ = conn.Close() // sends barrier message.
+		chCopyNetcat <- err
 	}()
 
 	// Forward from target to netcat.
@@ -353,8 +356,11 @@ func Send(name string, path string, conn io.ReadWriteCloser, wrapper ioprogress.
 	chCopyTarget := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(writeNetcatPipe, conn)
+		if uc, ok := netcatConn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		}
+
 		chCopyTarget <- err
-		_ = writeNetcatPipe.Close()
 	}()
 
 	// Wait for rsync to complete.
