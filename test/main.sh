@@ -362,6 +362,24 @@ cleanup() {
       echo "::endgroup::"
     fi
 
+    if [ -s "${TEST_DIR}/daemons" ]; then
+      echo "::group::LXD and QEMU logs"
+      pgrep -af 'lxd|qemu|rbd' || true
+      while IFS= read -r daemon_dir; do
+        [ -n "${daemon_dir}" ] || continue
+        if [ -f "${daemon_dir}/lxd.log" ]; then
+          echo "=== ${daemon_dir}/lxd.log (last 100 lines) ==="
+          tail -n 100 "${daemon_dir}/lxd.log" || true
+        fi
+        for qlog in "${daemon_dir}"/logs/*/qemu*.log; do
+          [ -s "${qlog}" ] || continue
+          echo "=== ${qlog} (last 100 lines) ==="
+          tail -n 100 "${qlog}" || true
+        done
+      done < "${TEST_DIR}/daemons"
+      echo "::endgroup::"
+    fi
+
     # dmesg may contain oops, IO errors, crashes, etc
     # If there's a kernel stack trace, don't generate a collapsible group
 
