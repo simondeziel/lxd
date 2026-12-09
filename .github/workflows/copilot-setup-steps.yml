@@ -23,7 +23,6 @@ defaults:
 jobs:
   # The job MUST be called `copilot-setup-steps` or it will not be picked up by Copilot.
   copilot-setup-steps:
-    if: github.repository_owner == 'canonical' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ github.repository == 'canonical/lxd-private' && 'lxd-private' || 'ubuntu-26.04' }}
 
     steps:
@@ -37,14 +36,11 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
-      # Copilot code review stopped running its full review once these steps
-      # used the `$/` self-repository syntax, so keep the workspace-relative
-      # form here and in the actions these steps call.
       - name: Install build dependencies
-        uses: ./.github/actions/install-lxd-builddeps # zizmor: ignore[self-repository]
+        uses: $/.github/actions/install-lxd-builddeps
 
       - name: Build or restore dqlite/liblxc dependencies
-        uses: ./.github/actions/cache-dqlite-liblxc # zizmor: ignore[self-repository]
+        uses: $/.github/actions/cache-dqlite-liblxc
         with:
           export-env: true
 
@@ -52,3 +48,4 @@ jobs:
         run: |
           set -eux
           go mod download
+          echo COPILOT_SETUP_PROBE_COMPLETE
