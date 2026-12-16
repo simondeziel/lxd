@@ -1050,6 +1050,10 @@ parts:
       # Apply patches from Ubuntu sources.
       QUILT_PATCHES=debian/patches quilt push -a
 
+      # Allow Q35 and Arm virt to build their ACPI tables without CXL devices.
+      # Drop this backport of b73b24f6bbd1 when updating to QEMU 11.1 or newer.
+      patch -p1 < "${CRAFT_PROJECT_DIR}/patches/qemu-0001-cxl-host-stub.patch"
+
       sed -i "s/^unset target_list$/target_list=\"${QEMUARCH}-softmmu\"/" configure
       sed -i 's#libseccomp_minver=".*#libseccomp_minver="0.0"#g' configure
 

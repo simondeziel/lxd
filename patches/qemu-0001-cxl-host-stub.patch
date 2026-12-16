@@ -1,0 +1,35 @@
+From b73b24f6bbd1eba0216180579f3d687c80f6c1e4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Philippe=20Mathieu-Daud=C3=A9?= <philmd@linaro.org>
+Date: Wed, 22 Apr 2026 11:11:09 +0200
+Subject: [PATCH] hw/cxl: Define cxl_fmws_get_all_sorted() stub
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add a stub for cxl_fmws_get_all_sorted() to fix building
+a QEMU configured with the '--without-default-devices' option:
+
+  Undefined symbols for architecture arm64:
+    "_cxl_fmws_get_all_sorted", referenced from:
+        _cxl_build_cedt in hw_acpi_cxl.c.o
+
+Note, the CXL <-> ACPI Kconfig relationship is a bit convoluted.
+
+Signed-off-by: Philippe Mathieu-Daudé <philmd@linaro.org>
+Reviewed-by: Richard Henderson <richard.henderson@linaro.org>
+Message-Id: <20260423170229.64655-3-philmd@linaro.org>
+---
+ hw/cxl/cxl-host-stubs.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/hw/cxl/cxl-host-stubs.c b/hw/cxl/cxl-host-stubs.c
+index c015baac8138d..9b515913ea4de 100644
+--- a/hw/cxl/cxl-host-stubs.c
++++ b/hw/cxl/cxl-host-stubs.c
+@@ -20 +20,6 @@ void cxl_fmws_update_mmio(void) {};
+ const MemoryRegionOps cfmws_ops;
++
++GSList *cxl_fmws_get_all_sorted(void)
++{
++    g_assert_not_reached();
++}
