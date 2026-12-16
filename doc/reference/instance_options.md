@@ -276,31 +276,22 @@ To override the configuration, set the {config:option}`instance-raw:raw.qemu.con
 It supports a format similar to `qemu.conf`, with some additions.
 Since it is a multi-line configuration option, you can use it to modify multiple sections or keys.
 
-- To replace a section or key in the generated configuration file, add a section with a different value.
-
-  For example, use the following section to override the default `virtio-gpu-pci` GPU driver:
-
-  ```
-  raw.qemu.conf: |-
-      [device "qemu_gpu"]
-      driver = "qxl-vga"
-  ```
-
 - To remove a section, specify a section without any keys.
-  For example:
+  The following example removes the emulated GPU from a VM that only needs a serial console.
 
   ```
   raw.qemu.conf: |-
       [device "qemu_gpu"]
   ```
 
-- To remove a key, specify an empty string as the value.
-  For example:
+- To replace a key, specify its new value in the corresponding section.
+- To remove a key, specify an empty string as its value.
+  The following example lets QEMU assign the GPU's PCI address.
 
   ```
   raw.qemu.conf: |-
       [device "qemu_gpu"]
-      driver = ""
+      addr = ""
   ```
 
 - To add a new section, specify a section name that is not present in the configuration file.
