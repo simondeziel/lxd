@@ -951,6 +951,7 @@ parts:
       # Only build optional features used by LXD, regardless of which libraries
       # other snap parts install in the build environment.
       - --without-default-features
+      - --without-default-devices
       - --disable-docs  # configure probes for Sphinx before running Meson.
       - --disable-slirp
       - --disable-tcg  # TCG is not used (nor supported) at runtime
@@ -1053,6 +1054,19 @@ parts:
       # Allow Q35 and Arm virt to build their ACPI tables without CXL devices.
       # Drop this backport of b73b24f6bbd1 when updating to QEMU 11.1 or newer.
       patch -p1 < "${CRAFT_PROJECT_DIR}/patches/qemu-0001-cxl-host-stub.patch"
+
+      device_targets="${QEMUARCH}"
+      # Prepare armhf and riscv64 device lists for the TCG build on amd64.
+      if [ "${QEMUARCH}" = "x86_64" ]; then
+          device_targets="${QEMUARCH} arm riscv64"
+      fi
+
+      config_src="${CRAFT_PROJECT_DIR}/snap/qemu"
+      for target in ${device_targets}; do
+          config_dst="configs/devices/${target}-softmmu"
+          cp "${config_src}/common.mak" "${config_src}/pci.mak" "${config_dst}/"
+          cp "${config_src}/${target}.mak" "${config_dst}/default.mak"
+      done
 
       sed -i "s/^unset target_list$/target_list=\"${QEMUARCH}-softmmu\"/" configure
       sed -i 's#libseccomp_minver=".*#libseccomp_minver="0.0"#g' configure

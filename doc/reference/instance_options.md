@@ -272,6 +272,11 @@ For example:
 - To add devices that are not supported by LXD before the machines boots.
 - To remove devices that conflict with the guest OS.
 
+The LXD snap builds QEMU with a limited set of machine types and devices.
+An instance that selects a hardware model through `raw.qemu` or `raw.qemu.conf` can fail to start after a snap refresh if the new build omits that model.
+You can supply additional models with a custom QEMU build through the snap's `qemu-external` content interface.
+See the [external QEMU snap example](https://github.com/canonical/lxd/tree/main/lxd-qemu-snap).
+
 To override the configuration, set the {config:option}`instance-raw:raw.qemu.conf` option.
 It supports a format similar to `qemu.conf`, with some additions.
 Since it is a multi-line configuration option, you can use it to modify multiple sections or keys.

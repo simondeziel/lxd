@@ -1,0 +1,4 @@
+include pci.mak
+
+CONFIG_RISCV_VIRT=y
+CONFIG_PCIE_PORT=y
