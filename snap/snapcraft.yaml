@@ -948,37 +948,13 @@ parts:
     autotools-configure-parameters:
       # XXX: needed for snapcraft 8.x only
       - --python=/usr/bin/python3  # Force the use of the build host's Python
-      - --disable-auth-pam
-      - --disable-bochs
-      - --disable-brlapi
-      - --disable-cloop
-      - --disable-curl
-      - --disable-dmg
-      - --disable-docs
-      - --disable-fuse
-      - --disable-glusterfs
-      - --disable-gnutls
-      - --disable-gtk
-      - --disable-guest-agent
-      - --disable-libiscsi
-      - --disable-libnfs
-      - --disable-libpmem
-      - --disable-libssh
-      - --disable-nettle
-      - --disable-oss
-      - --disable-parallels
-      - --disable-qed
-      - --disable-sdl
+      # Only build optional features used by LXD, regardless of which libraries
+      # other snap parts install in the build environment.
+      - --without-default-features
+      - --disable-docs  # configure probes for Sphinx before running Meson.
       - --disable-slirp
       - --disable-tcg  # TCG is not used (nor supported) at runtime
       - --disable-user
-      - --disable-vde
-      - --disable-vdi
-      - --disable-vmnet
-      - --disable-vnc
-      - --disable-vvfat
-      - --disable-xen
-      - --disable-xkbcommon
       - --enable-attr
       - --enable-cap-ng
       - --enable-kvm
@@ -986,17 +962,26 @@ parts:
       - --enable-usb-redir
       - --enable-linux-aio
       - --enable-linux-io-uring
+      - --enable-malloc-trim
       - --enable-numa
       - --enable-pie
+      - --enable-pixman
+      - --enable-qcow1  # qemu-img converts imported VM disks to raw.
       - --enable-rbd
       - --enable-seccomp
       - --enable-spice
+      - --enable-stack-protector
       - --enable-system
       - --enable-tools
-      - --enable-vhost-crypto
+      - --enable-tpm
+      - --enable-vhdx
       - --enable-vhost-kernel
       - --enable-vhost-net
       - --enable-vhost-user
+      - --enable-vhost-vdpa
+      - --enable-virtfs  # The guest agent can mount its config drive over 9p.
+      - --enable-vmdk
+      - --enable-zstd  # Read zstd-compressed qcow2 images.
       - --firmwarepath=/snap/lxd/current/share/qemu/
       - --localstatedir=/var/
       - --disable-install-blobs # Ubuntu sources don't have the ROM blobs in them.
@@ -1017,6 +1002,7 @@ parts:
         - liburing-dev
         - libusb-1.0-0-dev
         - libusbredirparser-dev
+        - libzstd-dev
         - meson
         - quilt
         - librbd-dev
