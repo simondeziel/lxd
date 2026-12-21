@@ -995,9 +995,13 @@ func (d *lvm) MountVolumeSnapshot(snapVol Volume, op *operations.Operation) erro
 		volDevPath := d.lvmDevPath(d.config["lvm.vg_name"], mountVol.volType, mountVol.contentType, mountVol.name)
 
 		// Activate volume if needed.
-		_, err = d.activateVolume(mountVol)
+		activated, err := d.activateVolume(mountVol)
 		if err != nil {
 			return err
+		}
+
+		if activated {
+			revert.Add(func() { _, _ = d.deactivateVolume(mountVol) })
 		}
 
 		if regenerateFSUUID {
@@ -1028,9 +1032,13 @@ func (d *lvm) MountVolumeSnapshot(snapVol Volume, op *operations.Operation) erro
 		d.logger.Debug("Mounted logical volume snapshot", logger.Ctx{"dev": volDevPath, "path": mountPath, "options": mountOptions})
 	} else if snapVol.contentType == ContentTypeBlock {
 		// Activate volume if needed.
-		_, err = d.activateVolume(snapVol)
+		activated, err := d.activateVolume(snapVol)
 		if err != nil {
 			return err
+		}
+
+		if activated {
+			revert.Add(func() { _, _ = d.deactivateVolume(snapVol) })
 		}
 
 		// For VMs, mount the filesystem volume.
