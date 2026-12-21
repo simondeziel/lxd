@@ -827,8 +827,23 @@ func (d *lvm) parseLogicalVolumeSnapshot(parent Volume, lvmVolName string) strin
 	return ""
 }
 
+func (d *lvm) lockActivation(vol Volume) locking.UnlockFunc {
+	parentName := vol.Name()
+
+	// For non-thinpool volumes, activating an LV activates all of its snapshots
+	// (and vice versa), so serialize on the parent name.
+	if vol.IsSnapshot() && !d.usesThinpool() {
+		parentName, _, _ = shared.InstanceGetParentAndSnapshotName(vol.Name())
+	}
+
+	return locking.Lock(OperationLockName("Activate", vol.Pool(), vol.Type(), vol.ContentType(), parentName))
+}
+
 // activateVolume activates an LVM logical volume if not already present. Returns true if activated, false if not.
 func (d *lvm) activateVolume(vol Volume) (bool, error) {
+	unlock := d.lockActivation(vol)
+	defer unlock()
+
 	var volDevPath string
 
 	if d.usesThinpool() {
@@ -865,12 +880,19 @@ func (d *lvm) deactivateVolume(vol Volume) (bool, error) {
 		if vol.IsSnapshot() {
 			parentVol := NewVolume(d, d.name, vol.volType, vol.contentType, parent, nil, d.config)
 
+			// Acquire parent mount lock before activation lock to match MountVolume/UnmountVolume lock ordering.
+			unlockParent := parentVol.MountLock()
+			defer unlockParent()
+
 			// If parent is in use then skip deactivating non-thinpool snapshot volume as it will fail.
 			if parentVol.MountInUse() || (parentVol.contentType == ContentTypeFS && filesystem.IsMountPoint(parentVol.MountPath())) {
 				return false, nil
 			}
 		}
 	}
+
+	unlock := d.lockActivation(vol)
+	defer unlock()
 
 	if shared.PathExists(volDevPath) {
 		// Keep trying to deactivate a few times in case the device is still being flushed.

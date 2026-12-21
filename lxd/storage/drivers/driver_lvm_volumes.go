@@ -906,9 +906,12 @@ func (d *lvm) MountVolumeSnapshot(snapVol Volume, op *operations.Operation) (boo
 		volDevPath := d.lvmDevPath(d.config["lvm.vg_name"], mountVol.volType, mountVol.contentType, mountVol.name)
 
 		// Activate volume if needed.
-		_, err = d.activateVolume(mountVol)
+		activated, err := d.activateVolume(mountVol)
 		if err != nil {
 			return false, err
+		}
+		if activated {
+			revert.Add(func() { _, _ = d.deactivateVolume(mountVol) })
 		}
 
 		if regenerateFSUUID {
@@ -941,6 +944,9 @@ func (d *lvm) MountVolumeSnapshot(snapVol Volume, op *operations.Operation) (boo
 		return true, nil
 	}
 
+	revert := revert.New()
+	defer revert.Fail()
+
 	activated := false
 	if snapVol.contentType == ContentTypeBlock {
 		// Activate volume if needed.
@@ -948,14 +954,21 @@ func (d *lvm) MountVolumeSnapshot(snapVol Volume, op *operations.Operation) (boo
 		if err != nil {
 			return false, err
 		}
+		if activated {
+			revert.Add(func() { _, _ = d.deactivateVolume(snapVol) })
+		}
 	}
 
 	// For VMs, mount the filesystem volume.
 	if snapVol.IsVMBlock() {
 		fsVol := snapVol.NewVMBlockFilesystemVolume()
-		return d.MountVolumeSnapshot(fsVol, op)
+		_, err = d.MountVolumeSnapshot(fsVol, op)
+		if err != nil {
+			return false, err
+		}
 	}
 
+	revert.Success()
 	return activated, nil
 }
 

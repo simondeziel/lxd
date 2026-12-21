@@ -6,9 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/canonical/lxd/shared/logger"
 )
 
 func Example_lvm_parseLogicalVolumeName() {
@@ -114,4 +117,66 @@ func TestLVMCreateVolumeSnapshotNameInUse(t *testing.T) {
 	err = d.CreateVolumeSnapshot(snap, nil)
 	require.ErrorIs(t, err, os.ErrExist)
 	require.DirExists(t, snap.MountPath())
+}
+
+func TestLVMActivationSerialized(t *testing.T) {
+	bin := t.TempDir()
+	state := t.TempDir()
+	vgName := "test-vg-serial"
+	logFile := filepath.Join(state, "lvchange.log")
+	entered := filepath.Join(state, "entered")
+	release := filepath.Join(state, "release")
+
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+touch %q
+while [ ! -e %q ]; do sleep 0.01; done
+exit 0
+`, logFile, entered, release)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "lvchange"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	d := &lvm{
+		common: common{
+			name:   "pool-" + filepath.Base(state),
+			config: map[string]string{"lvm.use_thinpool": "false", "lvm.vg_name": vgName},
+			logger: logger.Log,
+		},
+	}
+	parent := NewVolume(d, d.name, VolumeTypeContainer, ContentTypeFS, "c1", nil, d.config)
+	snap := NewVolume(d, d.name, VolumeTypeContainer, ContentTypeFS, "c1/snap0", nil, d.config)
+
+	snapDone := make(chan error, 1)
+	go func() {
+		activated, err := d.activateVolume(snap)
+		if err == nil && !activated {
+			err = fmt.Errorf("expected snap activateVolume to run lvchange")
+		}
+		snapDone <- err
+	}()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(entered)
+		return err == nil
+	}, 2*time.Second, 10*time.Millisecond)
+
+	parentDone := make(chan error, 1)
+	go func() {
+		_, err := d.activateVolume(parent)
+		parentDone <- err
+	}()
+
+	select {
+	case err := <-parentDone:
+		t.Fatalf("activateVolume(parent) returned before activateVolume(snap) released lock: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	require.NoError(t, <-snapDone)
+	require.NoError(t, <-parentDone)
+
+	logBytes, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	require.Len(t, strings.Split(strings.TrimSpace(string(logBytes)), "\n"), 2)
 }
