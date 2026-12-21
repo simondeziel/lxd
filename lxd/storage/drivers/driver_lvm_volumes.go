@@ -788,6 +788,12 @@ func (d *lvm) mountCommon(vol Volume, op *operations.Operation) error {
 			return err
 		}
 
+		if activated {
+			revert.Add(func() { _, _ = d.deactivateVolume(mountVol) })
+		} else {
+			revert.Add(func() { d.activationRefCountDecrementLocked(mountVol) })
+		}
+
 		// Finally attempt to mount the volume that needs mounting.
 		err = TryMount(context.TODO(), volDevPath, mountPath, mountVol.ConfigBlockFilesystem(), mountFlags, mountOptions)
 		if err != nil {
@@ -796,15 +802,25 @@ func (d *lvm) mountCommon(vol Volume, op *operations.Operation) error {
 
 		d.logger.Debug("Mounted logical volume", logger.Ctx{"dev": volDevPath, "path": mountPath, "options": mountOptions})
 	} else {
+		activeVol := vol
+		if vol.contentType == ContentTypeFS && vol.IsSnapshot() && renegerateFilesystemUUIDNeeded(vol.ConfigBlockFilesystem()) {
+			activeVol, _, err = d.tmpSnapshotVolume(vol)
+			if err != nil {
+				return err
+			}
+		}
+
 		// Activate LVM volume if needed.
-		activated, err = d.activateVolume(vol)
+		activated, err = d.activateVolume(activeVol)
 		if err != nil {
 			return err
 		}
-	}
 
-	if activated {
-		revert.Add(func() { _, _ = d.deactivateVolume(vol) })
+		if activated {
+			revert.Add(func() { _, _ = d.deactivateVolume(activeVol) })
+		} else {
+			revert.Add(func() { d.activationRefCountDecrementLocked(activeVol) })
+		}
 	}
 
 	if vol.IsVMBlock() {
@@ -852,32 +868,32 @@ func (d *lvm) unmountCommon(vol Volume, keepBlockDev bool, op *operations.Operat
 		}
 	}
 
+	activeVol := vol
+	tmpVolExists := false
+	if vol.contentType == ContentTypeFS && vol.IsSnapshot() {
+		activeVol, tmpVolExists, err = d.tmpSnapshotVolume(vol)
+		if err != nil {
+			return false, err
+		}
+	}
+
 	if refCount > 0 {
 		// The LVM driver keeps track of activations separately from mounts, see
 		// d.activationRefCountName.
 		// Ensure that the activation refcount is also updated when deactivation
 		// would normally be skipped.
-		d.activationRefCountDecrement(vol)
+		d.activationRefCountDecrementLocked(activeVol)
 		d.logger.Debug("Skipping unmount as in use", logger.Ctx{"volName": vol.name, "refCount": refCount})
 		return false, ErrInUse
 	}
 
 	// Check if already mounted.
 	if vol.contentType == ContentTypeFS && filesystem.IsMountPoint(mountPath) {
-		if vol.IsSnapshot() {
-			// Check if a temporary snapshot exists, and if so remove it.
-			tmpVolName := vol.name + tmpVolSuffix
-			tmpVolDevPath := d.lvmDevPath(d.config["lvm.vg_name"], vol.volType, vol.contentType, tmpVolName)
-			exists, err := d.logicalVolumeExists(tmpVolDevPath)
+		if tmpVolExists {
+			tmpVolDevPath := d.lvmDevPath(d.config["lvm.vg_name"], activeVol.volType, activeVol.contentType, activeVol.name)
+			err = d.removeLogicalVolume(tmpVolDevPath)
 			if err != nil {
-				return true, fmt.Errorf("Failed to check existence of temporary LVM snapshot volume %q: %w", tmpVolDevPath, err)
-			}
-
-			if exists {
-				err = d.removeLogicalVolume(tmpVolDevPath)
-				if err != nil {
-					return true, fmt.Errorf("Failed to remove temporary LVM snapshot volume %q: %w", tmpVolDevPath, err)
-				}
+				return true, fmt.Errorf("Failed to remove temporary LVM snapshot volume %q: %w", tmpVolDevPath, err)
 			}
 		}
 
@@ -897,7 +913,7 @@ func (d *lvm) unmountCommon(vol Volume, keepBlockDev bool, op *operations.Operat
 	// We only deactivate filesystem volumes if an unmount was needed to better align with our
 	// unmount return value indicator.
 	if ourUnmount && !keepBlockDev {
-		_, err = d.deactivateVolume(vol)
+		_, err = d.deactivateVolume(activeVol)
 		if err != nil {
 			return false, err
 		}
@@ -907,7 +923,7 @@ func (d *lvm) unmountCommon(vol Volume, keepBlockDev bool, op *operations.Operat
 		// deactivated the volume or not; the refcount represents the number of
 		// deactivations that are expected based on the number of times activate
 		// is called; it doesn't have anything to do with the real state of the LV.
-		d.activationRefCountDecrement(vol)
+		d.activationRefCountDecrementLocked(activeVol)
 	}
 
 	return ourUnmount, nil
